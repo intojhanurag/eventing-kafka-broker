@@ -65,6 +65,54 @@ public class Main {
     private static final Logger logger = LoggerFactory.getLogger(Main.class);
 
     /**
+     * Calculate the optimal number of receiver verticle instances based on available CPU cores
+     * and container memory limits to prevent OOM issues.
+     * <p>
+     * Each verticle instance creates:
+     * - HTTP and HTTPS servers
+     * - Kafka producer with buffer (default 32MB)
+     * - Kubernetes client
+     * - File watchers
+     * <p>
+     * This method ensures we don't deploy more instances than the container memory can support.
+     *
+     * @return optimal number of verticle instances
+     */
+    private static int calculateOptimalInstances() {
+        int cpuCores = Runtime.getRuntime().availableProcessors();
+
+        // Get JVM max memory (this will be the container limit in Kubernetes)
+        long maxMemoryBytes = Runtime.getRuntime().maxMemory();
+        long maxMemoryMB = maxMemoryBytes / (1024 * 1024);
+
+        // NOTE: The following values are heuristic estimates, not hard guarantees.
+        // They are intentionally conservative to avoid OOM on multi-core, low-memory nodes.
+        // Actual memory usage may vary depending on traffic, producer config, and JVM behavior.
+
+        final long baseJvmOverheadMB = 100; // Base JVM, Vert.x core, shared objects
+        final long perInstanceMB = 60; // Estimated memory per verticle in stance
+
+        // Calculate max instances that can fit in available memory
+        int maxInstancesByMemory = (int) Math.max(1, (maxMemoryMB - baseJvmOverheadMB) / perInstanceMB);
+
+        // Use the minimum of CPU cores and memory-based limit
+        int optimalInstances = Math.min(cpuCores, maxInstancesByMemory);
+
+        // Never use more than 8 instances even on high-core systems
+        // to avoid excessive connection overhead to Kafka and Kubernetes API
+        optimalInstances = Math.min(optimalInstances, 8);
+
+        logger.info(
+                "Calculated optimal receiver instances: {} (availableProcessors: {}, maxMemoryMB: {}, maxByMemory: {})",
+                optimalInstances,
+                cpuCores,
+                maxMemoryMB,
+                maxInstancesByMemory);
+
+        return optimalInstances;
+    }
+
+    /**
      * Start receiver.
      *
      * @param args command line arguments.
@@ -130,7 +178,7 @@ public class Main {
                     oidcDiscoveryConfigListener,
                     eventTypeListerFactory);
             DeploymentOptions deploymentOptions =
-                    new DeploymentOptions().setInstances(Runtime.getRuntime().availableProcessors());
+                    new DeploymentOptions().setInstances(calculateOptimalInstances());
             // Deploy the receiver verticles
             vertx.deployVerticle(receiverVerticleFactory, deploymentOptions)
                     .toCompletionStage()

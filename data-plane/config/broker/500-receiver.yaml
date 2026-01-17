@@ -133,6 +133,8 @@ spec:
             requests:
               cpu: 200m
               memory: 450Mi
+            limits:
+              memory: 900Mi
           livenessProbe:
             failureThreshold: 3
             httpGet:
